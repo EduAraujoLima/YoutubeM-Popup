@@ -25,9 +25,12 @@ jobs:
           name: deb
           path: dist/*.deb
       - name: Release
-        if: github.ref_type == 'tag'
+        # tag v* enviada, ou disparo manual (cria a tag v<VERSION> neste commit)
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/*.deb --title "$GITHUB_REF_NAME" --generate-notes \
-            || gh release upload "$GITHUB_REF_NAME" dist/*.deb --clobber
+          TAG="$GITHUB_REF_NAME"
+          [[ "$GITHUB_REF_TYPE" == tag ]] || TAG="v$(cat VERSION)"
+          gh release create "$TAG" dist/*.deb --title "$TAG" --generate-notes --target "$GITHUB_SHA" \
+            || gh release upload "$TAG" dist/*.deb --clobber
