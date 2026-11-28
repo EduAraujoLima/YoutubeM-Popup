@@ -66,7 +66,7 @@ case "${1:-}" in
     is_ready || { create_venv > "$LOG" 2>&1 && notify "Pronto! Use Super+M para abrir o player."; }
     exit 0 ;;
   --reset)
-    rm -rf "$VENV" "$READY" "${XDG_CONFIG_HOME:-$HOME/.config}/ytm-popup/.shortcuts-v2"; echo "Ambiente removido; será recriado na próxima execução."; exit 0 ;;
+    rm -rf "$VENV" "$READY" "${XDG_CONFIG_HOME:-$HOME/.config}/ytm-popup/.shortcuts-v3"; echo "Ambiente removido; será recriado na próxima execução."; exit 0 ;;
 esac
 
 "$LIB/ytm-popup-shortcut" --first-run
