@@ -8,6 +8,11 @@ atalho de teclado (**Super+M**).
 - Capa do álbum, título/artista e barra de progresso clicável
 - Anterior · voltar 10s · tocar/pausar · avançar 10s · próxima
 - Volume (lembrado entre sessões)
+- **♥ Curtir** a música tocando: ela vai para as *Músicas curtidas* da sua
+  conta do YouTube Music (precisa estar logado no Firefox, veja abaixo).
+  O coração fica vermelho nas músicas que você já curtiu
+- **Copiar link** da música tocando (`https://music.youtube.com/watch?v=…`)
+  para colar onde quiser
 - Busca enquanto você digita (sem precisar de Enter); Enter toca o 1º
   resultado. Também aceita colar um link do YouTube
 - Fila automática ("rádio") a partir da música escolhida
@@ -50,6 +55,7 @@ Na primeira execução ele baixa o yt-dlp/ytmusicapi para
 | Próxima / anterior | **Super+Alt+→ / ←** |
 | Tocar / pausar | **Super+Alt+Espaço** |
 | Volume do player + / − | **Super+Alt+↑ / ↓** |
+| Curtir / descurtir a música atual | **Super+Alt+L** |
 | Teclas de mídia do teclado (▶❚❚ ⏭ ⏮) | funcionam via MPRIS; o player também aparece no applet de som do MATE |
 
 **Com o popup aberto:**
@@ -60,6 +66,8 @@ Na primeira execução ele baixa o yt-dlp/ytmusicapi para
 | Próxima / anterior | `Ctrl+→` / `Ctrl+←` |
 | Voltar / avançar 10 s | `Alt+←` / `Alt+→` |
 | Volume + / − | `Ctrl+↑` / `Ctrl+↓` |
+| Curtir / descurtir | `Ctrl+L` |
+| Copiar o link da música | `Ctrl+Shift+C` |
 | Esconder | `Esc` ou clicar fora |
 | Encerrar o player | botão ⏻ |
 
@@ -73,7 +81,7 @@ ytm-popup-shortcut                       # restaurar todos os padrões
 ```
 
 Comandos (para usar em outros atalhos ou scripts):
-`ytm-popup play-pause | next | prev | vol-up | vol-down | quit`
+`ytm-popup play-pause | next | prev | vol-up | vol-down | like | copy-link | quit`
 
 ## Login / YouTube Premium
 
