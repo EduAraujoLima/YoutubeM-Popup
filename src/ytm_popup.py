@@ -186,6 +186,11 @@ class Resolver:
         self._idle = {}  # arquivo_de_cookies -> [YoutubeDL livres]
         self._guard = threading.Lock()
         self._generation = 0
+        # o YouTube pode recusar o caminho rápido para a conexão inteira
+        # ("confirme que você não é um bot"); depois de 2 recusas seguidas
+        # ele é desligado até o player ser reaberto, sem atrasar cada faixa.
+        self.fast_refusals = 0
+        self.fast_disabled = False
 
     @staticmethod
     def _new(cookie_file):
@@ -224,16 +229,23 @@ class Resolver:
                 free.append(ydl)
 
     def resolve(self, video_id, cookie_file, fast=True, language="pt"):
-        if fast:
+        if fast and not self.fast_disabled:
             t = time.time()
             try:
                 stream = innertube_stream(video_id, language)
+                self.fast_refusals = 0
                 log(f"ok {video_id} em {time.time() - t:.2f}s "
                     f"formato={stream['format']} via=innertube")
                 return stream
             except Exception as e:  # noqa: BLE001
                 log(f"innertube recusou {video_id} ({_short_error(e)}); "
                     "usando o yt-dlp")
+                if "LOGIN_REQUIRED" in str(e) or "bot" in str(e):
+                    self.fast_refusals += 1
+                    if self.fast_refusals >= 2 and not self.fast_disabled:
+                        self.fast_disabled = True
+                        log("caminho rápido desligado nesta sessão: o YouTube "
+                            "pede login para esta conexão")
         page = f"https://music.youtube.com/watch?v={video_id}"
         attempts = [cookie_file, None] if cookie_file else [None]
         last = None
@@ -941,7 +953,7 @@ class Popup(Gtk.ApplicationWindow):
             self._prefetch_timer = None
             self.app.prefetch(ids)
             return False
-        self._prefetch_timer = GLib.timeout_add(700, prefetch)
+        self._prefetch_timer = GLib.timeout_add(400, prefetch)
         GLib.idle_add(self.keep_on_screen)
 
     def keep_on_screen(self):
@@ -1306,15 +1318,17 @@ class App(Gtk.Application):
                 self.stream_cache[vid] = stream
             for cb in self.inflight.pop(vid, []):
                 cb(stream, err)
+            if background and stream:
+                self._prefetch_ahead()  # libera vaga: adianta a próxima
         fast = self.cfg.get("fast_stream", True) and vid not in self.no_fast
         run_bg(self.resolver.resolve, done, vid, self.cookie_file, fast,
                self.cfg.get("language", "pt"))
 
     def prefetch(self, vids):
-        for vid in vids[:3]:
+        for vid in vids:
             self.resolve_async(vid, lambda *_: None, background=True)
 
-    def _prefetch_ahead(self, n=2):
+    def _prefetch_ahead(self, n=4):
         """Deixa as próximas n faixas da fila prontas."""
         nxt = self.queue[self.index + 1:self.index + 1 + n]
         self.prefetch([t["videoId"] for t in nxt])
