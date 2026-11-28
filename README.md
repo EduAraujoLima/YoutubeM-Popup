@@ -11,7 +11,10 @@ atalho de teclado (**Super+M**).
 - Busca enquanto você digita (sem precisar de Enter); Enter toca o 1º
   resultado. Também aceita colar um link do YouTube
 - Fila automática ("rádio") a partir da música escolhida
-- Início rápido: os primeiros resultados da busca e as 2 próximas faixas são
+- Música começa quase na hora (~0,3 s): a URL do áudio vem direto da API
+  interna do YouTube (InnerTube) numa única requisição, sem a extração
+  completa do yt-dlp. Se o YouTube recusar, o yt-dlp assume sozinho
+- Pré-carregamento: os primeiros resultados da busca e as 2 próximas faixas são
   pré-carregados em segundo plano, então a música começa assim que você clica;
   a última música tocada fica pronta para continuar quando o player abre
 - **Sem digitar login:** se você estiver logado no YouTube no **Firefox**, o
@@ -20,7 +23,10 @@ atalho de teclado (**Super+M**).
   O indicador no topo mostra `● conta do Firefox` ou `anônimo`.
 
 A busca usa [ytmusicapi](https://github.com/sigma67/ytmusicapi) e o áudio toca no
-[mpv](https://mpv.io) via [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+[mpv](https://mpv.io). A URL do áudio vem da API InnerTube do YouTube (cliente
+visionOS, que entrega as URLs prontas, sem o desafio JavaScript; mesma ideia do
+`youtube-source` do Lavalink), com o [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+como reserva.
 
 ## Instalação (.deb)
 
@@ -86,6 +92,12 @@ Para usar outro navegador, ou desligar, edite `~/.config/ytm-popup/config.json`:
 
 `"auto"` (Firefox, padrão) · `"chrome"` · `"chromium"` · `"brave"` · `"none"` (sempre anônimo).
 Reinicie o player (⏻ e Super+M) depois de mudar.
+
+**Áudio Premium x início rápido:** por padrão (`"fast_stream": true`) o áudio
+vem pelo caminho rápido, que é anônimo (Opus ~160 kbps); a conta continua
+valendo para busca e recomendações. Para usar sempre o áudio Premium da sua
+conta (256 kbps) pelo yt-dlp, mais lento para começar, use
+`{ "fast_stream": false }`.
 
 Outras opções no mesmo arquivo: `volume`, `hide_on_focus_out` (true/false),
 `language` (padrão `"pt"`).
