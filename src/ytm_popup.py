@@ -193,20 +193,27 @@ class Resolver:
         self.fast_disabled = False
 
     @staticmethod
-    def _new(cookie_file):
+    def _new(key):
+        cookie_file, lean = key
         import yt_dlp
         opts = {"format": "bestaudio/best", "quiet": True,
                 "no_warnings": False, "noplaylist": True,
                 "logger": _YdlLogger()}
         if cookie_file:
             opts["cookiefile"] = cookie_file
+        if lean:
+            # só a URL do áudio interessa: pula a página do vídeo (metadados,
+            # ~0,6-1,3 s) e as listas HLS/DASH (~0,15 s). Medido: 2,9 s ->
+            # 2,1 s por faixa com o yt-dlp já carregado.
+            opts["extractor_args"] = {"youtube": {"player_skip": ["webpage"],
+                                                  "skip": ["hls", "dash"]}}
         return yt_dlp.YoutubeDL(opts)
 
     def warm(self):
         """Importa o yt-dlp antecipadamente (leva 1-2 s na 1ª vez)."""
         t = time.time()
-        ydl = self._new(None)
-        self._release(None, ydl, self._generation)
+        ydl = self._new((None, True))
+        self._release((None, True), ydl, self._generation)
         log(f"yt-dlp pré-carregado em {time.time() - t:.1f}s")
 
     def reset(self):
@@ -247,28 +254,33 @@ class Resolver:
                         log("caminho rápido desligado nesta sessão: o YouTube "
                             "pede login para esta conexão")
         page = f"https://music.youtube.com/watch?v={video_id}"
-        attempts = [cookie_file, None] if cookie_file else [None]
+        # extração enxuta primeiro; se falhar, a completa (mais robusta)
+        accounts = [cookie_file, None] if cookie_file else [None]
+        attempts = [(cf, lean) for cf in accounts for lean in (True, False)]
         last = None
-        for cf in attempts:
+        for key in attempts:
+            cf = key[0]
             t = time.time()
             try:
-                ydl, gen = self._acquire(cf)
+                ydl, gen = self._acquire(key)
                 try:
                     info = ydl.extract_info(page, download=False)
                 finally:
-                    self._release(cf, ydl, gen)
+                    self._release(key, ydl, gen)
                 if info.get("url"):
                     m = re.search(r"[?&]expire=(\d+)", info["url"])
                     log(f"ok {video_id} em {time.time() - t:.1f}s "
                         f"formato={info.get('format_id')} "
-                        f"conta={'sim' if cf else 'não'}")
+                        f"conta={'sim' if cf else 'não'}"
+                        f"{'' if key[1] else ' extração=completa'}")
                     return {"url": info["url"], "logged": bool(cf), "fast": False,
                             "headers": info.get("http_headers") or {},
                             "expires": int(m.group(1)) if m else time.time() + 3600}
                 last = "nenhum formato de áudio disponível"
             except Exception as e:  # noqa: BLE001
                 last = e
-            log(f"falha {video_id} conta={'sim' if cf else 'não'}: {last}")
+            log(f"falha {video_id} conta={'sim' if cf else 'não'} "
+                f"enxuta={'sim' if key[1] else 'não'}: {last}")
         raise RuntimeError(_short_error(last))
 
 
