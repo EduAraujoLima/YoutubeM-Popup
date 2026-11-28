@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ytm-popup - mini player popup para YouTube Music (sem login).
 
-Busca via ytmusicapi (modo anônimo), toca via mpv + yt-dlp.
+Busca via ytmusicapi, toca via mpv. A URL do áudio vem direto da API interna
+do YouTube (InnerTube, ~0,2 s); o yt-dlp fica como reserva.
 Executar de novo o comando alterna (mostra/esconde) a janela: é isso que o
 atalho de teclado faz. A música continua tocando com a janela escondida.
 """
@@ -32,6 +33,10 @@ DEFAULT_CONFIG = {
     # Também aceita "firefox", "chrome", "chromium", "brave"... ou "none".
     "cookies_from_browser": "auto",
     "language": "pt",
+    # true -> obtém o áudio direto da API do YouTube (começa quase na hora,
+    # sem a conta). false -> sempre pelo yt-dlp (mais lento; usa a conta do
+    # navegador, ex.: áudio Premium).
+    "fast_stream": True,
 }
 ART_SIZE = 96
 SEEK_STEP = 10
@@ -114,9 +119,61 @@ def _short_error(err):
     return msg.split(". ")[0][:140]
 
 
-class Resolver:
-    """Obtém a URL direta do áudio com yt-dlp.
+# ------------------------------------------------------------- InnerTube
+# Cliente "visionOS" da API interna do YouTube: devolve as URLs do áudio já
+# prontas (sem o desafio JavaScript nem PO token). É o mesmo princípio do
+# youtube-source do Lavalink (usado pelo Cadence): uma única requisição
+# HTTP em vez da extração completa do yt-dlp.
+IT_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+         "(KHTML, like Gecko) Version/26.0 Safari/605.1.15")
+IT_CLIENT = {"clientName": "VISIONOS", "clientVersion": "1.02",
+             "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+             "userAgent": IT_UA, "osName": "visionOS",
+             "osVersion": "26.5.23O471"}
+IT_CLIENT_ID = "101"
+# Opus/WebM 160 kbps, depois AAC 128 kbps, depois Opus menores.
+AUDIO_ITAGS = (251, 140, 250, 249, 139)
 
+
+def innertube_stream(video_id, language="pt"):
+    """URL direta do áudio via InnerTube. Lança RuntimeError se recusado."""
+    body = {"context": {"client": dict(IT_CLIENT, hl=language)},
+            "videoId": video_id, "contentCheckOk": True, "racyCheckOk": True}
+    req = urllib.request.Request(
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json", "User-Agent": IT_UA,
+         "X-YouTube-Client-Name": IT_CLIENT_ID,
+         "X-YouTube-Client-Version": IT_CLIENT["clientVersion"],
+         "Origin": "https://www.youtube.com"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.load(resp)
+    status = data.get("playabilityStatus") or {}
+    if status.get("status") != "OK":
+        raise RuntimeError(f"{status.get('status')}: {status.get('reason')}")
+    # o YouTube às vezes responde com outro vídeo quando desconfia do pedido
+    if (data.get("videoDetails") or {}).get("videoId") != video_id:
+        raise RuntimeError("resposta para outro vídeo")
+    sd = data.get("streamingData") or {}
+    fmts = {f.get("itag"): f for f in sd.get("adaptiveFormats") or []
+            if f.get("url") and str(f.get("mimeType", "")).startswith("audio/")}
+    fmt = next((fmts[i] for i in AUDIO_ITAGS if i in fmts), None)
+    if fmt is None and fmts:
+        fmt = max(fmts.values(), key=lambda f: f.get("bitrate") or 0)
+    if fmt is None:
+        raise RuntimeError("nenhum formato de áudio com URL direta")
+    m = re.search(r"[?&]expire=(\d+)", fmt["url"])
+    expires = int(m.group(1)) if m else \
+        time.time() + int(sd.get("expiresInSeconds") or 3600)
+    return {"url": fmt["url"], "logged": False, "fast": True,
+            "headers": {"User-Agent": IT_UA}, "expires": expires,
+            "format": fmt.get("itag")}
+
+
+class Resolver:
+    """Obtém a URL direta do áudio: InnerTube primeiro, yt-dlp como reserva.
+
+    Reserva (yt-dlp):
     Mantém um pool de instâncias persistentes do yt-dlp (reaproveitam o
     player JavaScript já baixado, conexões HTTP e cookies). Cada pedido
     pega uma instância livre, então um pedido novo nunca espera na fila
@@ -166,7 +223,17 @@ class Resolver:
             if gen == self._generation and len(free) < self.MAX_IDLE:
                 free.append(ydl)
 
-    def resolve(self, video_id, cookie_file):
+    def resolve(self, video_id, cookie_file, fast=True, language="pt"):
+        if fast:
+            t = time.time()
+            try:
+                stream = innertube_stream(video_id, language)
+                log(f"ok {video_id} em {time.time() - t:.2f}s "
+                    f"formato={stream['format']} via=innertube")
+                return stream
+            except Exception as e:  # noqa: BLE001
+                log(f"innertube recusou {video_id} ({_short_error(e)}); "
+                    "usando o yt-dlp")
         page = f"https://music.youtube.com/watch?v={video_id}"
         attempts = [cookie_file, None] if cookie_file else [None]
         last = None
@@ -183,7 +250,7 @@ class Resolver:
                     log(f"ok {video_id} em {time.time() - t:.1f}s "
                         f"formato={info.get('format_id')} "
                         f"conta={'sim' if cf else 'não'}")
-                    return {"url": info["url"], "logged": bool(cf),
+                    return {"url": info["url"], "logged": bool(cf), "fast": False,
                             "headers": info.get("http_headers") or {},
                             "expires": int(m.group(1)) if m else time.time() + 3600}
                 last = "nenhum formato de áudio disponível"
@@ -1042,6 +1109,8 @@ class App(Gtk.Application):
         self.inflight = {}  # videoId -> callbacks aguardando a URL
         self.bg_running = 0  # pré-carregamentos em andamento
         self.resolver = Resolver()
+        self.no_fast = set()  # vídeos cujo áudio rápido o mpv não tocou
+        self.current_stream = None
         self.needs_load = False
         self.mpris = None
 
@@ -1128,7 +1197,15 @@ class App(Gtk.Application):
             if reason == "eof" and self.pos >= 2:
                 self.next()
             elif reason in ("eof", "error"):  # terminou sem tocar nada
-                self.stream_cache.pop(self._current_id(), None)
+                vid = self._current_id()
+                self.stream_cache.pop(vid, None)
+                stream, self.current_stream = self.current_stream, None
+                if stream and stream.get("fast") and vid not in self.no_fast:
+                    # a URL rápida não tocou: tenta de novo pelo yt-dlp
+                    log(f"mpv não tocou a URL rápida de {vid}; usando o yt-dlp")
+                    self.no_fast.add(vid)
+                    self._play_index(self.index)
+                    return
                 self._track_failed("o mpv não conseguiu reproduzir o áudio "
                                    f"({msg.get('file_error') or reason})")
 
@@ -1165,7 +1242,9 @@ class App(Gtk.Application):
                 self.stream_cache[vid] = stream
             for cb in self.inflight.pop(vid, []):
                 cb(stream, err)
-        run_bg(self.resolver.resolve, done, vid, self.cookie_file)
+        fast = self.cfg.get("fast_stream", True) and vid not in self.no_fast
+        run_bg(self.resolver.resolve, done, vid, self.cookie_file, fast,
+               self.cfg.get("language", "pt"))
 
     def prefetch(self, vids):
         for vid in vids[:3]:
@@ -1199,13 +1278,15 @@ class App(Gtk.Application):
             if err:
                 self._track_failed(str(err))
                 return
-            if self.cookie_file and not stream["logged"]:
+            if self.cookie_file and not stream["logged"] and not stream.get("fast"):
                 self.win.set_status("Tocando sem a conta (a sessão do navegador "
                                     "falhou; veja o player.log)")
             else:
                 self.win.set_status("")
+            self.current_stream = stream
             self.mpv.load_stream(stream)
 
+        self.current_stream = None
         self.resolve_async(vid, got)
         self._prefetch_ahead()
 
