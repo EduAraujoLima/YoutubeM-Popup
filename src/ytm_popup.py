@@ -387,6 +387,8 @@ class Music:
             "artist": artists,
             "duration": item.get("duration") or item.get("length") or "",
             "thumb": thumbs[-1]["url"] if thumbs else None,
+            # "LIKE" / "INDIFFERENT" / "DISLIKE" (só vem com login)
+            "likeStatus": item.get("likeStatus"),
         }
 
     def search(self, query):
@@ -410,6 +412,14 @@ class Music:
         """Fila automática ('rádio') a partir de uma música."""
         wp = self._call(lambda yt: yt.get_watch_playlist(videoId=video_id, limit=30))
         return [self._track(t) for t in wp.get("tracks", []) if t.get("videoId")]
+
+    def rate(self, video_id, liked):
+        """Curte (ou tira a curtida) na conta do YouTube Music.
+        Sem fallback anônimo: curtir exige login."""
+        if self.headers is None:
+            raise RuntimeError("sem login")
+        self.yt.rate_song(video_id, "LIKE" if liked else "INDIFFERENT")
+        return liked
 
 
 # ---------------------------------------------------------------------- UI
@@ -435,6 +445,8 @@ CSS = b"""
 #ytm-popup list, #ytm-popup row { background: transparent; }
 #ytm-popup row:hover { background: #2c2c33; border-radius: 6px; }
 #ytm-popup .art { background: #2a2a31; border-radius: 6px; }
+#ytm-popup button.like label { color: #9a9aa3; font-size: 13pt; }
+#ytm-popup button.like.liked label { color: #ff4e45; }
 """
 
 
@@ -448,6 +460,10 @@ def icon_button(icon, tooltip, cb, size=Gtk.IconSize.LARGE_TOOLBAR):
     btn.connect("clicked", lambda *_: cb())
     btn.image = img
     return btn
+
+
+def track_url(video_id):
+    return f"https://music.youtube.com/watch?v={video_id}"
 
 
 def load_pixbuf(url, size):
@@ -519,11 +535,11 @@ class Popup(Gtk.ApplicationWindow):
         info.set_valign(Gtk.Align.CENTER)
         self.title_lbl = Gtk.Label(label="Nada tocando", xalign=0)
         self.title_lbl.set_ellipsize(3)  # END
-        self.title_lbl.set_max_width_chars(28)
+        self.title_lbl.set_max_width_chars(25)
         self.title_lbl.get_style_context().add_class("title")
         self.artist_lbl = Gtk.Label(label="Pesquise uma música abaixo", xalign=0)
         self.artist_lbl.set_ellipsize(3)
-        self.artist_lbl.set_max_width_chars(30)
+        self.artist_lbl.set_max_width_chars(27)
         self.artist_lbl.get_style_context().add_class("dim")
         info.pack_start(self.title_lbl, False, False, 0)
         info.pack_start(self.artist_lbl, False, False, 0)
@@ -542,6 +558,21 @@ class Popup(Gtk.ApplicationWindow):
         times.pack_end(self.dur_lbl, False, False, 0)
         info.pack_start(times, False, False, 0)
         mid.pack_start(info, True, True, 0)
+
+        # curtir + copiar link da faixa atual
+        acts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        acts.set_valign(Gtk.Align.CENTER)
+        self.like_btn = Gtk.Button(label="♡")
+        self.like_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.like_btn.set_can_focus(False)
+        self.like_btn.get_style_context().add_class("like")
+        self.like_btn.connect("clicked", lambda *_: app.toggle_like())
+        self.link_btn = icon_button("edit-copy-symbolic",
+                                    "Copiar link da música (Ctrl+Shift+C)",
+                                    app.copy_link, Gtk.IconSize.MENU)
+        acts.pack_start(self.like_btn, False, False, 0)
+        acts.pack_start(self.link_btn, False, False, 0)
+        mid.pack_end(acts, False, False, 0)
         root.pack_start(mid, False, False, 0)
 
         # controles
@@ -604,8 +635,26 @@ class Popup(Gtk.ApplicationWindow):
         root.pack_start(self.scroll, False, False, 0)
 
         root.show_all()
+        self.set_like(None)
 
     # -- helpers
+    def set_like(self, track, logged=False):
+        """Atualiza o coração conforme a faixa atual."""
+        has = bool(track and track.get("videoId"))
+        self.like_btn.set_sensitive(has)
+        self.link_btn.set_sensitive(has)
+        liked = has and track.get("likeStatus") == "LIKE"
+        self.like_btn.set_label("♥" if liked else "♡")
+        ctx = self.like_btn.get_style_context()
+        (ctx.add_class if liked else ctx.remove_class)("liked")
+        if not logged:
+            tip = "Curtir: faça login no YouTube pelo Firefox para usar"
+        elif liked:
+            tip = "Remover das músicas curtidas (Ctrl+L)"
+        else:
+            tip = "Curtir no YouTube Music (Ctrl+L)"
+        self.like_btn.set_tooltip_text(tip)
+
     def set_account(self, login):
         if login:
             name = login["browser"].capitalize()
@@ -683,6 +732,11 @@ class Popup(Gtk.ApplicationWindow):
             self.app.change_volume(-5)
         elif k == Gdk.KEY_AudioPlay:
             self.app.toggle_pause()
+        elif ctrl and k in (Gdk.KEY_l, Gdk.KEY_L):
+            self.app.toggle_like()
+        elif ctrl and ev.state & Gdk.ModifierType.SHIFT_MASK and \
+                k in (Gdk.KEY_c, Gdk.KEY_C):
+            self.app.copy_link()
         else:
             return False
         return True
@@ -848,6 +902,7 @@ class Popup(Gtk.ApplicationWindow):
         self.art.set_from_icon_name("audio-x-generic-symbolic", Gtk.IconSize.DIALOG)
         if t.get("thumb"):
             self.app.load_art(t["thumb"], ART_SIZE, self.art.set_from_pixbuf)
+        self.set_like(t, self.app.logged_in)
 
     def set_paused(self, paused):
         icon = "media-playback-start-symbolic" if paused else \
@@ -977,7 +1032,7 @@ class Mpris:
                 "xesam:title": GLib.Variant("s", t["title"]),
                 "xesam:artist": GLib.Variant("as", [t["artist"] or ""]),
                 "xesam:url": GLib.Variant(
-                    "s", f"https://music.youtube.com/watch?v={t['videoId']}"),
+                    "s", track_url(t["videoId"])),
             }
             if a.dur:
                 meta["mpris:length"] = GLib.Variant("x", int(a.dur * 1e6))
@@ -1044,6 +1099,7 @@ class App(Gtk.Application):
         self.resolver = Resolver()
         self.needs_load = False
         self.mpris = None
+        self.logged_in = False
 
     # Gtk.Application garante instância única: rodar o comando de novo chega
     # aqui na instância que já está aberta.
@@ -1069,7 +1125,8 @@ class App(Gtk.Application):
                    "play-pause": self.toggle_pause, "next": self.next,
                    "prev": self.prev, "quit": self.quit_all,
                    "vol-up": lambda: self.change_volume(+5),
-                   "vol-down": lambda: self.change_volume(-5)}
+                   "vol-down": lambda: self.change_volume(-5),
+                   "like": self.toggle_like, "copy-link": self.copy_link}
         actions.get(cmd, self.win.toggle)()
         return 0
 
@@ -1083,9 +1140,11 @@ class App(Gtk.Application):
             login = None
         self.music.set_auth(login["headers"] if login else None)
         self.cookie_file = login["cookie_file"] if login else None
+        self.logged_in = bool(login)
         self.resolver.reset()  # recarrega cookies novos
         self.stream_cache.clear()
         self.win.set_account(login)
+        self.win.set_like(self.current_track(), self.logged_in)
         # deixa a faixa atual/última pronta (aquece também o deno e o cache
         # do player do YouTube, acelerando as próximas)
         if self.queue:
@@ -1131,6 +1190,11 @@ class App(Gtk.Application):
                 self.stream_cache.pop(self._current_id(), None)
                 self._track_failed("o mpv não conseguiu reproduzir o áudio "
                                    f"({msg.get('file_error') or reason})")
+
+    def current_track(self):
+        if 0 <= self.index < len(self.queue):
+            return self.queue[self.index]
+        return None
 
     def _current_id(self):
         if 0 <= self.index < len(self.queue):
@@ -1234,6 +1298,13 @@ class App(Gtk.Application):
         if self.queue[0]["videoId"] != self._pending_radio:
             return  # o usuário já escolheu outra música
         first = self.queue[0]
+        # o rádio traz o estado de curtida da própria música (com login)
+        for t in tracks:
+            if t["videoId"] == first["videoId"] and t.get("likeStatus") and \
+                    first.get("_rated") is None:
+                first["likeStatus"] = t["likeStatus"]
+                if first is self.current_track():
+                    self.win.set_like(first, self.logged_in)
         self.queue = [first] + [t for t in tracks if t["videoId"] != first["videoId"]]
         self._prefetch_ahead()
 
@@ -1250,6 +1321,57 @@ class App(Gtk.Application):
             self.win.entry.set_text("")
         else:
             self.win.set_status("Link não reconhecido.")
+
+    def notify(self, text):
+        """Aviso rápido no popup (some em 3 s); com ele escondido, também
+        uma notificação do sistema."""
+        self.win.set_status(text)
+        GLib.timeout_add(3000, lambda: self.win.status.get_text() == text and
+                         self.win.set_status("") and False)
+        if not self.win.get_visible():
+            try:
+                subprocess.Popen(["notify-send", "-i", "multimedia-audio-player",
+                                  "-t", "2500", "YT Music Popup", text],
+                                 stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+
+    def toggle_like(self):
+        t = self.current_track()
+        if not t:
+            return
+        if not self.logged_in:
+            self.notify("Para curtir, faça login no YouTube pelo Firefox "
+                        "(e reabra o player).")
+            return
+        old = t.get("likeStatus")
+        liked = old != "LIKE"
+        t["likeStatus"] = "LIKE" if liked else "INDIFFERENT"
+        t["_rated"] = True  # não deixa o rádio sobrescrever
+        self.win.set_like(t, True)
+
+        def done(_res, err):
+            if err:
+                t["likeStatus"] = old
+                log(f"falha ao curtir {t['videoId']}: {err}")
+                self.notify(f"Não foi possível curtir: {_short_error(err)}")
+            else:
+                self.notify(f"♥ Curtida: {t['title']}" if liked
+                            else f"Removida das curtidas: {t['title']}")
+                GLib.timeout_add(800, self._save_cfg_once)
+            if t is self.current_track():
+                self.win.set_like(t, self.logged_in)
+        run_bg(self.music.rate, done, t["videoId"], liked)
+
+    def copy_link(self):
+        t = self.current_track()
+        if not t:
+            return
+        url = track_url(t["videoId"])
+        clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        clip.set_text(url, -1)
+        clip.store()
+        self.notify(f"Link copiado: {url}")
 
     def toggle_pause(self):
         if self.needs_load:  # última música da sessão anterior

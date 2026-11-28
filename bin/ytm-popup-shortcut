@@ -7,7 +7,7 @@
 #   ytm-popup-shortcut --first-run       -> configura só o que ainda não existe
 set -u
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/ytm-popup"
-STAMP="$CONF/.shortcuts-v2"
+STAMP="$CONF/.shortcuts-v3"
 BASE=/org/mate/desktop/keybindings
 command -v dconf >/dev/null || { echo "dconf não encontrado" >&2; exit 1; }
 
@@ -19,6 +19,7 @@ DEFAULTS=(
   "YT Music: tocar/pausar|ytm-popup play-pause|<Mod4><Alt>space"
   "YT Music: volume +|ytm-popup vol-up|<Mod4><Alt>Up"
   "YT Music: volume -|ytm-popup vol-down|<Mod4><Alt>Down"
+  "YT Music: curtir|ytm-popup like|<Mod4><Alt>l"
 )
 
 # slot cujo comando é exatamente $1 (ou o primeiro livre)
@@ -53,7 +54,7 @@ case "${1:-}" in
       p="$BASE/custom$i/"
       [[ "$(dconf read "${p}action" 2>/dev/null)" == *ytm-popup* ]] && dconf reset -f "$p"
     done
-    rm -f "$STAMP" "$CONF/.shortcut-done"; echo "Atalhos removidos."; exit 0 ;;
+    rm -f "$STAMP" "$CONF/.shortcuts-v2" "$CONF/.shortcut-done"; echo "Atalhos removidos."; exit 0 ;;
   --list)
     for i in $(seq 0 199); do
       p="$BASE/custom$i/"
