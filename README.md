@@ -16,6 +16,12 @@ atalho de teclado (**Super+M**).
 - Busca enquanto você digita (sem precisar de Enter); Enter toca o 1º
   resultado. Também aceita colar um link do YouTube
 - Fila automática ("rádio") a partir da música escolhida
+- **Lista de reprodução:** o botão de lista ao lado da busca (ou `Ctrl+Q`) mostra
+  a música atual e as próximas; clique numa faixa para tocá-la ou no ✕ para
+  tirá-la da fila
+- **Tocar a seguir com um clique:** cada resultado da busca tem um botão **＋**
+  que põe a música logo depois da atual (várias seguem a ordem dos cliques),
+  sem fechar a busca e sem menu de botão direito
 - Música começa quase na hora (~0,3 s): a URL do áudio vem direto da API
   interna do YouTube (InnerTube) numa única requisição, sem a extração
   completa do yt-dlp. Se o YouTube recusar, o yt-dlp assume sozinho
@@ -68,6 +74,7 @@ Na primeira execução ele baixa o yt-dlp/ytmusicapi para
 | Volume + / − | `Ctrl+↑` / `Ctrl+↓` |
 | Curtir / descurtir | `Ctrl+L` |
 | Copiar o link da música | `Ctrl+Shift+C` |
+| Mostrar / esconder a lista de reprodução | `Ctrl+Q` |
 | Esconder | `Esc` ou clicar fora |
 | Encerrar o player | botão ⏻ |
 

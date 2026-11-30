@@ -535,6 +535,7 @@ CSS = b"""
                           border-radius: 99px; border: none; margin: -4px; }
 #ytm-popup list, #ytm-popup row { background: transparent; }
 #ytm-popup row:hover { background: #2c2c33; border-radius: 6px; }
+#ytm-popup row.current { background: #26262d; border-radius: 6px; }
 #ytm-popup .art { background: #2a2a31; border-radius: 6px; }
 #ytm-popup button.like label { color: #9a9aa3; font-size: 13pt; }
 #ytm-popup button.like.liked label { color: #ff4e45; }
@@ -705,7 +706,19 @@ class Popup(Gtk.ApplicationWindow):
         self._search_busy = False
         self._search_pending = None
         self._shown_query = None
-        root.pack_start(self.entry, False, False, 0)
+        self.queue_mode = False
+        self._last_tracks = []
+        self.queue_btn = Gtk.ToggleButton()
+        self.queue_btn.add(Gtk.Image.new_from_icon_name("view-list-symbolic",
+                                                        Gtk.IconSize.MENU))
+        self.queue_btn.set_relief(Gtk.ReliefStyle.NONE)
+        self.queue_btn.set_can_focus(False)
+        self.queue_btn.set_tooltip_text("Lista de reprodução (Ctrl+Q)")
+        self._queue_handler = self.queue_btn.connect("toggled", self.on_queue_toggle)
+        search_row = Gtk.Box(spacing=4)
+        search_row.pack_start(self.entry, True, True, 0)
+        search_row.pack_start(self.queue_btn, False, False, 0)
+        root.pack_start(search_row, False, False, 0)
 
         self.status = Gtk.Label(xalign=0)
         self.status.get_style_context().add_class("dim")
@@ -823,6 +836,8 @@ class Popup(Gtk.ApplicationWindow):
             self.app.change_volume(-5)
         elif k == Gdk.KEY_AudioPlay:
             self.app.toggle_pause()
+        elif ctrl and k in (Gdk.KEY_q, Gdk.KEY_Q):
+            self.queue_btn.set_active(not self.queue_btn.get_active())
         elif ctrl and k in (Gdk.KEY_l, Gdk.KEY_L):
             self.app.toggle_like()
         elif ctrl and ev.state & Gdk.ModifierType.SHIFT_MASK and \
@@ -869,8 +884,11 @@ class Popup(Gtk.ApplicationWindow):
         if not q:
             self._search_pending = None
             self._shown_query = None
-            self.scroll.hide()
             self.set_status("")
+            if self.queue_mode:
+                self.show_queue()
+                return
+            self.scroll.hide()
             self.resize(360, 1)
             return
         if self._is_url(q) or len(q) < 2:
@@ -892,7 +910,8 @@ class Popup(Gtk.ApplicationWindow):
             self.app.play_url(q)
             return
         rows = self.results.get_children()
-        if q == self._shown_query and rows and self.scroll.get_visible():
+        if q == self._shown_query and rows and self.scroll.get_visible() and \
+                hasattr(rows[0], "track"):
             self.on_result(self.results, rows[0])
             return
         self._run_search(q)
@@ -920,9 +939,59 @@ class Popup(Gtk.ApplicationWindow):
             self.show_results(tracks, err)
         run_bg(self.app.music.search, done, q)
 
-    def show_results(self, tracks, err):
+    def _set_queue_mode(self, on):
+        self.queue_mode = on
+        self.queue_btn.handler_block(self._queue_handler)
+        self.queue_btn.set_active(on)
+        self.queue_btn.handler_unblock(self._queue_handler)
+
+    def _clear_rows(self):
         for child in self.results.get_children():
             self.results.remove(child)
+
+    def _row(self, t, action_icon, action_tip, action_cb, current=False):
+        """Linha com capa, título/artista e um botão de ação à direita."""
+        row = Gtk.ListBoxRow()
+        if current:
+            row.get_style_context().add_class("current")
+        box = Gtk.Box(spacing=8)
+        box.set_border_width(4)
+        img = Gtk.Image.new_from_icon_name("audio-x-generic-symbolic",
+                                           Gtk.IconSize.DND)
+        img.set_size_request(36, 36)
+        box.pack_start(img, False, False, 0)
+        txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        a = Gtk.Label(label=t["title"], xalign=0)
+        a.set_ellipsize(3)
+        a.set_max_width_chars(30)
+        if current:
+            a.get_style_context().add_class("title")
+        b = Gtk.Label(label=" · ".join(x for x in (t["artist"], t["duration"]) if x),
+                      xalign=0)
+        b.set_ellipsize(3)
+        b.set_max_width_chars(34)
+        b.get_style_context().add_class("dim")
+        txt.pack_start(a, False, False, 0)
+        txt.pack_start(b, False, False, 0)
+        box.pack_start(txt, True, True, 0)
+        if action_icon:
+            btn = icon_button(action_icon, action_tip, lambda: None, Gtk.IconSize.MENU)
+            btn.connect("clicked", lambda b_: action_cb(b_))
+            box.pack_end(btn, False, False, 0)
+        row.add(box)
+        if t.get("thumb"):
+            self.app.load_art(t["thumb"], 36, img.set_from_pixbuf)
+        return row
+
+    def _added(self, track, btn):
+        """Botão ＋: põe a música como a próxima e mostra o ✓."""
+        self.app.play_next(track)
+        btn.image.set_from_icon_name("emblem-ok-symbolic", Gtk.IconSize.MENU)
+        btn.set_tooltip_text("Adicionada: toca a seguir")
+
+    def show_results(self, tracks, err):
+        self._set_queue_mode(False)
+        self._clear_rows()
         if err:
             self.set_status(f"Erro na busca: {err}")
             return
@@ -930,31 +999,12 @@ class Popup(Gtk.ApplicationWindow):
             self.set_status("Nada encontrado.")
             return
         self.set_status("")
+        self._last_tracks = tracks
         for t in tracks:
-            row = Gtk.ListBoxRow()
+            row = self._row(t, "list-add-symbolic", "Tocar a seguir",
+                            lambda b, t=t: self._added(t, b))
             row.track = t
-            box = Gtk.Box(spacing=8)
-            box.set_border_width(4)
-            img = Gtk.Image.new_from_icon_name("audio-x-generic-symbolic",
-                                               Gtk.IconSize.DND)
-            img.set_size_request(36, 36)
-            box.pack_start(img, False, False, 0)
-            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            a = Gtk.Label(label=t["title"], xalign=0)
-            a.set_ellipsize(3)
-            a.set_max_width_chars(34)
-            b = Gtk.Label(label=" · ".join(x for x in (t["artist"], t["duration"]) if x),
-                          xalign=0)
-            b.set_ellipsize(3)
-            b.set_max_width_chars(38)
-            b.get_style_context().add_class("dim")
-            txt.pack_start(a, False, False, 0)
-            txt.pack_start(b, False, False, 0)
-            box.pack_start(txt, True, True, 0)
-            row.add(box)
             self.results.add(row)
-            if t["thumb"]:
-                self.app.load_art(t["thumb"], 36, img.set_from_pixbuf)
         self.results.show_all()
         self.scroll.show()
         # pré-carrega as primeiras quando o usuário para de digitar
@@ -968,6 +1018,48 @@ class Popup(Gtk.ApplicationWindow):
         self._prefetch_timer = GLib.timeout_add(400, prefetch)
         GLib.idle_add(self.keep_on_screen)
 
+    # -- lista de reprodução
+    def on_queue_toggle(self, btn):
+        if btn.get_active():
+            self.show_queue()
+            return
+        self.queue_mode = False
+        if self.entry.get_text().strip() and self._last_tracks:
+            self.show_results(self._last_tracks, None)
+        else:
+            self._clear_rows()
+            self.scroll.hide()
+            self.set_status("")
+            self.resize(360, 1)
+
+    def show_queue(self):
+        """Mostra a faixa atual e as próximas da fila."""
+        self._set_queue_mode(True)
+        self._clear_rows()
+        q, cur = self.app.queue, self.app.index
+        if not q:
+            self.set_status("A lista de reprodução está vazia.")
+            self.scroll.hide()
+            self.resize(360, 1)
+            return
+        self.set_status("")
+        for i in range(max(cur, 0), len(q)):
+            t = q[i]
+            if i == cur:
+                row = self._row(t, None, None, None, current=True)
+            else:
+                row = self._row(t, "window-close-symbolic", "Tirar da lista",
+                                lambda _b, i=i: self.app.remove_from_queue(i))
+            row.queue_index = i
+            self.results.add(row)
+        self.results.show_all()
+        self.scroll.show()
+        GLib.idle_add(self.keep_on_screen)
+
+    def refresh_queue(self):
+        if self.queue_mode:
+            self.show_queue()
+
     def keep_on_screen(self):
         """Sobe a janela se ela crescer além da borda inferior da tela."""
         display = Gdk.Display.get_default()
@@ -980,6 +1072,9 @@ class Popup(Gtk.ApplicationWindow):
         return False
 
     def on_result(self, _lb, row):
+        if hasattr(row, "queue_index"):  # lista de reprodução: pula para a faixa
+            self.app.play_queue_index(row.queue_index)
+            return
         self.scroll.hide()
         self.entry.set_text("")
         self.resize(360, 1)
@@ -1350,8 +1445,10 @@ class App(Gtk.Application):
             return
         self.index = i
         t = self.queue[i]
+        t.pop("_q", None)
         self.pos = 0
         self.win.show_track(t)
+        self.win.refresh_queue()
         self.win.set_position(0, 0)
         self.win.set_status("Carregando…")
         self.mpris_changed()
@@ -1392,6 +1489,40 @@ class App(Gtk.Application):
         token = self.load_token
         GLib.timeout_add(1500, lambda: token == self.load_token and self.next())
 
+    def play_next(self, track):
+        """Põe a música como a próxima da fila (depois das já enfileiradas
+        à mão). Sem nada tocando, toca na hora."""
+        track = dict(track)
+        if not self.queue:
+            self.play_search_result(track)
+            return
+        track["_q"] = True
+        vid = track["videoId"]
+        ahead = [t for t in self.queue[self.index + 1:] if t["videoId"] != vid]
+        self.queue[self.index + 1:] = ahead
+        pos = self.index + 1
+        while pos < len(self.queue) and self.queue[pos].get("_q"):
+            pos += 1
+        self.queue.insert(pos, track)
+        self._prefetch_ahead()
+        self.win.refresh_queue()
+        self.notify(f'Toca a seguir: {track["title"]}')
+        self.mpris_changed()
+
+    def play_queue_index(self, i):
+        self.errors = 0
+        self._play_index(i)
+
+    def remove_from_queue(self, i):
+        if not (0 <= i < len(self.queue)) or i == self.index:
+            return
+        del self.queue[i]
+        if i < self.index:
+            self.index -= 1
+        self.win.refresh_queue()
+        self._prefetch_ahead()
+        self.mpris_changed()
+
     def play_search_result(self, track):
         self.errors = 0
         self.queue, self.index = [track], -1
@@ -1412,8 +1543,13 @@ class App(Gtk.Application):
                 first["likeStatus"] = t["likeStatus"]
                 if first is self.current_track():
                     self.win.set_like(first, self.logged_in)
-        self.queue = [first] + [t for t in tracks if t["videoId"] != first["videoId"]]
+        # mantém o que o usuário já enfileirou à mão
+        played = self.queue[:self.index + 1]
+        queued = [t for t in self.queue[self.index + 1:] if t.get("_q")]
+        used = {t["videoId"] for t in played + queued}
+        self.queue = played + queued + [t for t in tracks if t["videoId"] not in used]
         self._prefetch_ahead()
+        self.win.refresh_queue()
 
     def play_url(self, url):
         vid = None
