@@ -37,6 +37,9 @@ DEFAULT_CONFIG = {
     # sem a conta). false -> sempre pelo yt-dlp (mais lento; usa a conta do
     # navegador, ex.: áudio Premium).
     "fast_stream": True,
+    # [x, y] -> onde o popup abre, gravado ao arrastá-lo pelo topo.
+    # null -> abre perto do ponteiro do mouse (duplo clique no topo volta a isso).
+    "window_pos": None,
 }
 ART_SIZE = 96
 SEEK_STEP = 10
@@ -594,6 +597,10 @@ class Popup(Gtk.ApplicationWindow):
         self.connect("delete-event", lambda *_: self.hide() or True)
         self.connect("key-press-event", self.on_key)
         self.connect("focus-out-event", self.on_focus_out)
+        self.connect("configure-event", self.on_configure)
+        self._press = None       # (x_root, y_root) do clique no topo
+        self._dragging = False   # arrasto em andamento (ou recém-terminado)
+        self._pos_save_id = 0
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         root.set_border_width(12)
@@ -601,14 +608,26 @@ class Popup(Gtk.ApplicationWindow):
 
         # topo
         top = Gtk.Box(spacing=4)
+        # a faixa da marca + conta é a "alça" para arrastar a janela
+        handle = Gtk.EventBox()
+        handle.set_visible_window(False)
+        handle.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
+                          | Gdk.EventMask.BUTTON_RELEASE_MASK
+                          | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        handle.connect("button-press-event", self.on_handle_press)
+        handle.connect("button-release-event", self.on_handle_release)
+        handle.connect("motion-notify-event", self.on_handle_motion)
+        grip = Gtk.Box(spacing=4)
+        handle.add(grip)
         brand = Gtk.Label(label="▶ YT MUSIC", xalign=0)
         brand.get_style_context().add_class("brand")
-        top.pack_start(brand, False, False, 0)
+        grip.pack_start(brand, False, False, 0)
         self.account_lbl = Gtk.Label(label="anônimo", xalign=0)
         self.account_lbl.get_style_context().add_class("dim")
         self.account_lbl.set_tooltip_text(
             "Sem login: faça login no YouTube pelo Firefox para usar sua conta")
-        top.pack_start(self.account_lbl, True, True, 6)
+        grip.pack_start(self.account_lbl, True, True, 6)
+        top.pack_start(handle, True, True, 0)
         top.pack_end(icon_button("system-shutdown-symbolic", "Fechar o player",
                                  app.quit_all, Gtk.IconSize.MENU), False, False, 0)
         top.pack_end(icon_button("window-minimize-symbolic", "Esconder (Esc)",
@@ -784,12 +803,82 @@ class Popup(Gtk.ApplicationWindow):
         y = min(max(py - 20, mon.y + 8), mon.y + mon.height - h - 8)
         self.move(x, y)
 
+    def place(self):
+        """Abre onde o usuário deixou a janela; sem posição salva, no ponteiro."""
+        self._dragging = False
+        pos = self.app.cfg.get("window_pos")
+        try:
+            x, y = int(pos[0]), int(pos[1])
+        except (TypeError, ValueError, IndexError):
+            self.place_near_pointer()
+            return
+        # a tela pode ter mudado (monitor desligado, resolução): mantém visível
+        w, h = self.get_size()
+        mon = Gdk.Display.get_default().get_monitor_at_point(
+            x + w // 2, y + h // 2).get_workarea()
+        x = min(max(x, mon.x + 8), mon.x + mon.width - w - 8)
+        y = min(max(y, mon.y + 8), mon.y + mon.height - h - 8)
+        self.move(x, y)
+
+    # -- arrastar a janela pelo topo
+    def on_handle_press(self, _w, ev):
+        if ev.button != 1:
+            return False
+        if ev.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            self.forget_position()
+        elif ev.type == Gdk.EventType.BUTTON_PRESS:
+            self._press = (ev.x_root, ev.y_root)
+        return True
+
+    def on_handle_release(self, *_):
+        self._press = None
+        return False
+
+    def on_handle_motion(self, w, ev):
+        # só vira arrasto depois de o mouse andar um pouco, para o duplo
+        # clique (esquecer a posição) continuar funcionando
+        if self._press is None or not w.drag_check_threshold(
+                int(self._press[0]), int(self._press[1]),
+                int(ev.x_root), int(ev.y_root)):
+            return False
+        self._press = None
+        self._dragging = True
+        self.begin_move_drag(1, int(ev.x_root), int(ev.y_root), ev.time)
+        return True
+
+    def button1_down(self):
+        gw = self.get_window()
+        if gw is None:
+            return False
+        pointer = gw.get_display().get_default_seat().get_pointer()
+        return bool(gw.get_device_position(pointer)[3]
+                    & Gdk.ModifierType.BUTTON1_MASK)
+
+    def on_configure(self, _w, ev):
+        if self._dragging:
+            self.app.cfg["window_pos"] = [ev.x, ev.y]
+            if not self._pos_save_id:
+                self._pos_save_id = GLib.timeout_add(800, self._save_pos)
+        return False
+
+    def _save_pos(self):
+        self._pos_save_id = 0
+        save_config(self.app.cfg)
+        return False
+
+    def forget_position(self):
+        """Volta a abrir perto do ponteiro do mouse."""
+        self._dragging = False
+        self.app.cfg["window_pos"] = None
+        save_config(self.app.cfg)
+        self.place_near_pointer()
+
     def toggle(self):
         if self.get_visible() and self.is_active():
             self.hide()
             return
         if not self.get_visible():
-            self.place_near_pointer()
+            self.place()
         # O Marco (gerenciador de janelas do MATE) bloqueia "roubo de foco":
         # marcamos a janela com o horário atual do servidor X para que ele
         # entenda que ela foi aberta agora pelo usuário (via atalho).
@@ -849,7 +938,18 @@ class Popup(Gtk.ApplicationWindow):
 
     def on_focus_out(self, *_):
         if self.app.cfg.get("hide_on_focus_out"):
-            GLib.timeout_add(150, lambda: (not self.is_active()) and self.hide())
+            GLib.timeout_add(150, self._hide_if_inactive)
+        return False
+
+    def _hide_if_inactive(self):
+        # durante o arrasto o gerenciador de janelas pode tirar o foco da
+        # janela: espera soltar o botão antes de decidir se esconde
+        if self._dragging:
+            if self.button1_down():
+                return True
+            self._dragging = False
+        if not self.is_active():
+            self.hide()
         return False
 
     def on_seek(self, _scale, _scroll, value):
@@ -1062,6 +1162,7 @@ class Popup(Gtk.ApplicationWindow):
 
     def keep_on_screen(self):
         """Sobe a janela se ela crescer além da borda inferior da tela."""
+        self._dragging = False  # este ajuste automático não vira posição salva
         display = Gdk.Display.get_default()
         x, y = self.get_position()
         w, h = self.get_preferred_size()[1].width, self.get_preferred_size()[1].height

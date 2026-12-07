@@ -76,7 +76,13 @@ Na primeira execução ele baixa o yt-dlp/ytmusicapi para
 | Copiar o link da música | `Ctrl+Shift+C` |
 | Mostrar / esconder a lista de reprodução | `Ctrl+Q` |
 | Esconder | `Esc` ou clicar fora |
+| Mover a janela | arrastar pelo topo (onde está "▶ YT MUSIC") |
+| Voltar a abrir perto do mouse | duplo clique no topo |
 | Encerrar o player | botão ⏻ |
+
+O popup abre perto do ponteiro do mouse. Depois que você o arrasta, ele passa
+a abrir sempre onde foi deixado (a posição fica em
+`~/.config/ytm-popup/config.json`, em `window_pos`).
 
 Os atalhos globais podem ser trocados em *Centro de Controle → Atalhos de
 teclado → Atalhos personalizados*, ou pelo terminal:
